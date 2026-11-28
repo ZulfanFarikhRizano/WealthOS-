@@ -16843,7 +16843,7 @@ let aiIsStreaming = false;
 let aiInitialized = false;
 
 // Gemini key telah dipindahkan ke backend (tidak boleh ada di client-side)
-// Fitur prediksi sekarang menggunakan callAI (Gemini → Groq → Cerebras → Mistral → OpenRouter → Pollinations)
+// Fitur prediksi sekarang menggunakan callAI (Gemini → Groq → Cerebras → Mistral → OpenRouter)
 const _BUILT_IN_GEMINI_KEY = ''; // DEPRECATED - key tidak disimpan di client
 // Groq API - gratis & cepat (Llama 3.3 70B)
 const _GROQ_KEY = ''; // Key disimpan aman di server Vercel, tidak di sini
@@ -17016,7 +17016,7 @@ function removeAITyping() {
 }
 
 /* ══════════════════════════════════════════════════════════════
-   AI PROVIDER CHAIN — Auto-fallback: Gemini → Groq → Cerebras → Mistral → OpenRouter → Pollinations
+   AI PROVIDER CHAIN — Auto-fallback: Gemini → Groq → Cerebras → Mistral → OpenRouter
    Semua provider bebas CORS. Sistem retry otomatis jika limit.
 ══════════════════════════════════════════════════════════════ */
 
@@ -17028,7 +17028,6 @@ const AI_PROVIDER_META = [
   { name: 'cerebras',     short: 'Cerebras',     icon: '🧠', label: 'Cerebras · Llama 3.3',    timeout: 20000, cooldown: 5 * 60 * 1000 },
   { name: 'mistral',      short: 'Mistral',      icon: '🌬️', label: 'Mistral Small',           timeout: 20000, cooldown: 5 * 60 * 1000 },
   { name: 'openrouter',   short: 'OpenRouter',   icon: '🔀', label: 'OpenRouter · Llama 3.3',  timeout: 25000, cooldown: 5 * 60 * 1000 },
-  { name: 'pollinations', short: 'Pollinations', icon: '🌐', label: 'Pollinations · GPT-4o',   timeout: 30000, cooldown: 5 * 60 * 1000 },
 ];
 
 // Status tracker per provider (cooldown berbeda-beda)

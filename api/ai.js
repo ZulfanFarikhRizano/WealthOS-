@@ -7,6 +7,7 @@
 //   POST ?action=mistral     → Mistral       (opsional)
 //   POST ?action=openrouter  → OpenRouter
 //   GET  ?action=status      → provider mana yang sudah punya API key
+//   GET  ?action=models      → daftar model Gemini yang bisa dipakai key kamu
 //
 // Env Vercel:
 //   GEMINI_API_KEY        (wajib, utama)
@@ -28,19 +29,22 @@ const PROVIDERS = {
     label: 'Gemini',
     url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
     keyEnv: 'GEMINI_API_KEY',
-    timeout: 12000,
-    // Tiap model Gemini punya kuota sendiri → kalau satu kena 429, coba model berikutnya
+    timeout: 8000,
+    // Google menghentikan model lama untuk akun baru → coba model terbaru dulu.
+    // Tiap model punya kuota sendiri, jadi 429/404 → lanjut ke model berikutnya.
+    // Lihat model yang tersedia untuk key kamu: GET /api/ai?action=models
     models: (b) => uniq([
       b.model,
       process.env.GEMINI_MODEL,
+      'gemini-3.5-flash',
+      process.env.GEMINI_FALLBACK_MODEL || 'gemini-3.5-flash-lite',
       'gemini-2.5-flash',
-      process.env.GEMINI_FALLBACK_MODEL || 'gemini-2.5-flash-lite',
-    ]),
-    // Matikan "thinking" di 2.5-flash supaya max_tokens tidak habis untuk berpikir
+    ]).slice(0, 4),
+    // Batasi "thinking" supaya max_tokens tidak habis untuk berpikir
     prepare: (p) => {
-      if (/2\.5-flash$/.test(p.model) && p.reasoning_effort === undefined) {
-        return { ...p, reasoning_effort: 'none' };
-      }
+      if (p.reasoning_effort !== undefined) return p;
+      if (/2\.5-flash$/.test(p.model)) return { ...p, reasoning_effort: 'none' };
+      if (/^gemini-3/.test(p.model)) return { ...p, reasoning_effort: 'low' };
       return p;
     },
   },
@@ -49,7 +53,7 @@ const PROVIDERS = {
     url: 'https://api.groq.com/openai/v1/chat/completions',
     keyEnv: 'GROQ_API_KEY',
     timeout: 15000,
-    models: (b) => uniq([b.model, process.env.GROQ_MODEL, 'llama-3.3-70b-versatile']).slice(0, 2),
+    models: (b) => uniq([b.model, process.env.GROQ_MODEL, 'openai/gpt-oss-120b', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant']).slice(0, 3),
   },
   cerebras: {
     label: 'Cerebras',
@@ -98,6 +102,8 @@ async function callProvider(cfg, apiKey, body) {
   for (const model of cfg.models(body)) {
     let payload = { ...body, model };
     delete payload.stream; // proxy ini non-streaming
+    delete payload._retried;
+    if (payload.reasoning_effort === undefined) delete payload.reasoning_effort;
     if (typeof payload.max_tokens === 'number') payload.max_tokens = Math.min(payload.max_tokens, 4000);
     if (cfg.prepare) payload = cfg.prepare(payload);
 
@@ -129,6 +135,11 @@ async function callProvider(cfg, apiKey, body) {
     }
 
     last = { status: r.status, data: normalizeError(data, r.status, `${cfg.label} (${model})`) };
+    // 400 karena reasoning_effort tidak didukung model → ulangi sekali tanpa itu
+    if (r.status === 400 && payload.reasoning_effort !== undefined && !body._retried) {
+      const retry = await callProvider({ ...cfg, models: () => [model], prepare: null }, apiKey, { ...body, model, _retried: true, reasoning_effort: undefined });
+      if (retry.status === 200) return retry;
+    }
     // 401/403 = masalah API key → model lain pun pasti gagal
     if (r.status === 401 || r.status === 403) break;
   }
@@ -160,6 +171,26 @@ export default async function handler(req, res) {
     for (const [name, cfg] of Object.entries(PROVIDERS)) configured[name] = !!process.env[cfg.keyEnv];
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ configured });
+  }
+
+  // ── models: daftar model Gemini yang tersedia untuk key ini (untuk debugging) ──
+  if (req.method === 'GET' && action === 'models') {
+    const key = process.env.GEMINI_API_KEY;
+    if (!key) return res.status(500).json({ error: { message: 'GEMINI_API_KEY tidak dikonfigurasi di server' } });
+    try {
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {
+        headers: { 'x-goog-api-key': key },
+        signal: AbortSignal.timeout(8000),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) return res.status(r.status).json(d);
+      const names = (d.models || [])
+        .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+        .map((m) => m.name.replace(/^models\//, ''));
+      return res.status(200).json({ gemini_models: names });
+    } catch (e) {
+      return res.status(500).json({ error: { message: e.message } });
+    }
   }
 
   if (req.method !== 'POST') return res.status(405).json({ error: { message: 'Method not allowed' } });
