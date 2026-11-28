@@ -17415,7 +17415,8 @@ async function sendAIMessage(overrideText) {
     console.error('[z-AI]', e);
     removeAITyping();
     appendAIMessage('model',
-      '⚠️ **Semua AI tidak tersedia saat ini**\n\nGemini dan semua AI cadangan sedang tidak bisa dihubungi. Kemungkinan sedang *rate-limit* atau ada masalah koneksi.\n\n⏱ Coba lagi dalam ~5 menit ya.',
+      '⚠️ **Semua AI tidak tersedia saat ini**\n\nGemini dan semua AI cadangan sedang tidak bisa dihubungi. Kemungkinan sedang *rate-limit* atau ada masalah koneksi.\n\n⏱ Coba lagi dalam ~5 menit ya.' +
+      '\n\n`Detail: ' + String(e && e.message || '').replace('Semua AI provider tidak tersedia. ', '').replace(/`/g, "'").slice(0, 500) + '`',
       Date.now()
     );
     if (status) status.innerHTML = '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;margin-right:.3rem"></span>Semua AI tidak tersedia · Coba lagi nanti';
