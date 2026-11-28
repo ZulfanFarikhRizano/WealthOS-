@@ -16820,7 +16820,7 @@ startWalletSnapshotInterval();
 
 
 /* ═══════════════════════════════════════════════════════════
-   z-AI CHAT — Gemini 1.5 Flash via Google AI Studio API
+   z-AI CHAT — Gemini (utama) + fallback multi-provider via proxy /api/ai
    Streaming teks realtime · Riwayat percakapan tersimpan
 ═══════════════════════════════════════════════════════════ */
 
@@ -16843,7 +16843,7 @@ let aiIsStreaming = false;
 let aiInitialized = false;
 
 // Gemini key telah dipindahkan ke backend (tidak boleh ada di client-side)
-// Fitur prediksi sekarang menggunakan callAI (Groq → OpenRouter → Pollinations)
+// Fitur prediksi sekarang menggunakan callAI (Gemini → Groq → Cerebras → Mistral → OpenRouter → Pollinations)
 const _BUILT_IN_GEMINI_KEY = ''; // DEPRECATED - key tidak disimpan di client
 // Groq API - gratis & cepat (Llama 3.3 70B)
 const _GROQ_KEY = ''; // Key disimpan aman di server Vercel, tidak di sini
@@ -16977,7 +16977,7 @@ function showAITyping() {
   // Build provider status pills
   function _providerPill(name, label, icon) {
     const s = _aiProviderStatus[name];
-    const ready = !s || s.ok || (Date.now() - s.failedAt > _AI_COOLDOWN_MS);
+    const ready = _aiProviderReady(name);
     const color = ready ? 'rgba(16,185,129,.15)' : 'rgba(239,68,68,.1)';
     const border = ready ? 'rgba(16,185,129,.3)' : 'rgba(239,68,68,.25)';
     const textColor = ready ? '#10b981' : '#f87171';
@@ -17003,9 +17003,7 @@ function showAITyping() {
           <div class="ai-typing-dot"></div>
         </div>
         <div id="ai-typing-provider-status" style="display:flex;gap:.3rem;flex-wrap:wrap;margin-top:.4rem;opacity:.8">
-          ${_providerPill('groq','Groq','⚡')}
-          ${_providerPill('openrouter','OpenRouter','🔀')}
-          ${_providerPill('pollinations','Pollinations','🌐')}
+          ${_aiActiveMeta().map(m => _providerPill(m.name, m.short, m.icon)).join('')}
         </div>
       </div>
     </div>`;
@@ -17018,106 +17016,102 @@ function removeAITyping() {
 }
 
 /* ══════════════════════════════════════════════════════════════
-   AI PROVIDER CHAIN — Auto-fallback: Groq → OpenRouter → Pollinations
+   AI PROVIDER CHAIN — Auto-fallback: Gemini → Groq → Cerebras → Mistral → OpenRouter → Pollinations
    Semua provider bebas CORS. Sistem retry otomatis jika limit.
 ══════════════════════════════════════════════════════════════ */
 
-// Status tracker per provider — reset setiap 5 menit
-const _aiProviderStatus = {
-  groq:         { ok: true, failedAt: 0 },
-  openrouter:   { ok: true, failedAt: 0 },
-  pollinations: { ok: true, failedAt: 0 },
-};
-const _AI_COOLDOWN_MS = 5 * 60 * 1000; // 5 menit cooldown jika limit
+// ── Daftar provider (urutan = prioritas). Gemini = utama. ──
+// Provider tanpa API key di server otomatis dilewati (lihat _aiLoadConfigured).
+const AI_PROVIDER_META = [
+  { name: 'gemini',       short: 'Gemini',       icon: '✨', label: 'Gemini 2.5 Flash',        timeout: 28000, cooldown: 60 * 1000 },
+  { name: 'groq',         short: 'Groq',         icon: '⚡', label: 'Groq · Llama 3.3',        timeout: 20000, cooldown: 5 * 60 * 1000 },
+  { name: 'cerebras',     short: 'Cerebras',     icon: '🧠', label: 'Cerebras · Llama 3.3',    timeout: 20000, cooldown: 5 * 60 * 1000 },
+  { name: 'mistral',      short: 'Mistral',      icon: '🌬️', label: 'Mistral Small',           timeout: 20000, cooldown: 5 * 60 * 1000 },
+  { name: 'openrouter',   short: 'OpenRouter',   icon: '🔀', label: 'OpenRouter · Llama 3.3',  timeout: 25000, cooldown: 5 * 60 * 1000 },
+  { name: 'pollinations', short: 'Pollinations', icon: '🌐', label: 'Pollinations · GPT-4o',   timeout: 30000, cooldown: 5 * 60 * 1000 },
+];
+
+// Status tracker per provider (cooldown berbeda-beda)
+const _aiProviderStatus = {};
+AI_PROVIDER_META.forEach(m => { _aiProviderStatus[m.name] = { ok: true, failedAt: 0, cooldown: m.cooldown }; });
+const _AI_COOLDOWN_MS = 5 * 60 * 1000; // default cooldown
 
 function _aiProviderReady(name) {
   const s = _aiProviderStatus[name];
-  if (s.ok) return true;
-  if (Date.now() - s.failedAt > _AI_COOLDOWN_MS) { s.ok = true; return true; }
+  if (!s || s.ok) return true;
+  if (Date.now() - s.failedAt > (s.cooldown || _AI_COOLDOWN_MS)) { s.ok = true; return true; }
   return false;
 }
-function _aiProviderFail(name) {
-  _aiProviderStatus[name] = { ok: false, failedAt: Date.now() };
+function _aiProviderFail(name, cooldownMs) {
+  const meta = AI_PROVIDER_META.find(m => m.name === name);
+  _aiProviderStatus[name] = { ok: false, failedAt: Date.now(), cooldown: cooldownMs || meta?.cooldown || _AI_COOLDOWN_MS };
 }
 
-// ── Provider 1: Groq via Vercel proxy (no CORS issue) ──
-async function _callGroq(systemPrompt, messages, maxTokens) {
-  if (!_aiProviderReady('groq')) throw new Error('Groq sedang cooldown');
-  const res = await fetch(_GROQ_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(20000),
-    body: JSON.stringify({
-      model: _GROQ_MODEL,
-      max_tokens: maxTokens,
-      temperature: 0.7,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        ...messages.map(m => ({ role: m.role === 'model' ? 'assistant' : m.role, content: m.content || m.parts?.[0]?.text || '' }))
-      ]
-    })
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const msg = err?.error?.message || ('HTTP ' + res.status);
-    // Rate limit / quota
-    if (res.status === 429 || res.status === 503 || msg.toLowerCase().includes('rate') || msg.toLowerCase().includes('limit')) {
-      _aiProviderFail('groq');
-    }
-    throw new Error('Groq: ' + msg);
+// Cek sekali per sesi: provider mana yang API key-nya sudah ada di Vercel
+let _aiConfiguredPromise = null;
+let _aiConfiguredCache = null;
+function _aiLoadConfigured() {
+  if (!_aiConfiguredPromise) {
+    _aiConfiguredPromise = fetch('/api/ai?action=status', { signal: AbortSignal.timeout(5000) })
+      .then(r => r.ok ? r.json() : null)
+      .then(j => j?.configured || null)
+      .catch(() => null)
+      .then(c => { _aiConfiguredCache = c; if (!c) _aiConfiguredPromise = null; return c; });
   }
-  const data = await res.json();
-  const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error('Groq: respons kosong');
-  return { text, provider: 'Groq · Llama 3.3' };
+  return _aiConfiguredPromise;
+}
+// Provider yang ditampilkan di pill status (sembunyikan yang belum punya key)
+function _aiActiveMeta() {
+  return AI_PROVIDER_META.filter(m => m.name === 'pollinations' || !_aiConfiguredCache || _aiConfiguredCache[m.name] !== false);
 }
 
-// ── Provider 2: OpenRouter (free tier, CORS enabled, 100+ models) ──
-// Model: mistralai/mistral-7b-instruct (gratis, kuat, cepat)
-const _OR_URL   = '/api/ai?action=openrouter'; // Proxy aman via Vercel serverless function
-const _OR_MODEL = 'mistralai/mistral-7b-instruct:free';
-// Key disimpan aman di Vercel env (OPENROUTER_API_KEY), tidak di client
-const _OR_KEY = '';
+// ── Pemanggil generik untuk semua provider via proxy Vercel (/api/ai) ──
+// Server yang menentukan model (Gemini otomatis fallback 2.5-flash → 2.5-flash-lite).
+async function _callAIProxy(meta, systemPrompt, messages, maxTokens) {
+  if (!_aiProviderReady(meta.name)) throw new Error(meta.short + ' sedang cooldown');
 
-async function _callOpenRouter(systemPrompt, messages, maxTokens) {
-  if (!_aiProviderReady('openrouter')) throw new Error('OpenRouter sedang cooldown');
-  const headers = {
-    'Content-Type': 'application/json',
-    'HTTP-Referer': window.location.origin,
-    'X-Title': 'z-wealth',
-  };
-  if (_OR_KEY) headers['Authorization'] = 'Bearer ' + _OR_KEY;
+  let res;
+  try {
+    res = await fetch('/api/ai?action=' + meta.name, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(meta.timeout),
+      body: JSON.stringify({
+        max_tokens: maxTokens,
+        temperature: 0.7,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          ...messages.map(m => ({ role: m.role === 'model' ? 'assistant' : m.role, content: m.content || m.parts?.[0]?.text || '' }))
+        ]
+      })
+    });
+  } catch (netErr) {
+    // timeout / jaringan putus → istirahatkan sebentar
+    _aiProviderFail(meta.name, 60 * 1000);
+    throw new Error(meta.short + ': ' + (netErr.name === 'TimeoutError' ? 'timeout' : netErr.message));
+  }
 
-  const res = await fetch(_OR_URL, {
-    method: 'POST',
-    headers,
-    signal: AbortSignal.timeout(25000),
-    body: JSON.stringify({
-      model: _OR_MODEL,
-      max_tokens: maxTokens,
-      temperature: 0.7,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        ...messages.map(m => ({ role: m.role === 'model' ? 'assistant' : m.role, content: m.content || m.parts?.[0]?.text || '' }))
-      ]
-    })
-  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    const msg = err?.error?.message || ('HTTP ' + res.status);
+    let msg = err?.error?.message || (typeof err?.error === 'string' ? err.error : '') || ('HTTP ' + res.status);
     if (res.status === 401 || res.status === 403) {
-      _aiProviderFail('openrouter');
-      throw new Error('OpenRouter: API key diperlukan - daftar gratis di openrouter.ai');
+      _aiProviderFail(meta.name, 30 * 60 * 1000); // masalah API key → jangan coba lagi 30 menit
+    } else if (res.status === 429 || res.status >= 500 || /rate|limit|quota|overload|capacity/i.test(msg)) {
+      _aiProviderFail(meta.name);
     }
-    if (res.status === 429 || res.status === 503 || msg.toLowerCase().includes('rate') || msg.toLowerCase().includes('limit') || msg.toLowerCase().includes('quota')) {
-      _aiProviderFail('openrouter');
-    }
-    throw new Error('OpenRouter: ' + msg);
+    if (!msg.toLowerCase().startsWith(meta.short.toLowerCase())) msg = meta.short + ': ' + msg;
+    throw new Error(msg);
   }
+
   const data = await res.json();
   const text = data.choices?.[0]?.message?.content?.trim();
-  if (!text) throw new Error('OpenRouter: respons kosong');
-  return { text, provider: 'OpenRouter · Mistral 7B' };
+  if (!text) throw new Error(meta.short + ': respons kosong');
+
+  let label = meta.label;
+  if (meta.name === 'gemini' && data.provider_model) {
+    label = 'Gemini · ' + data.provider_model.replace(/^gemini-/, '').replace(/-/g, ' ');
+  }
+  return { text, provider: label };
 }
 
 // ── Provider 3: Pollinations AI (100% gratis, no key, no CORS, no signup) ──
@@ -17183,12 +17177,19 @@ async function _callPollinations(systemPrompt, messages, maxTokens) {
 }
 
 // ── MAIN callAI — otomatis chain semua provider + notifikasi user ──
+// Urutan: Gemini (utama) → Groq → Cerebras → Mistral → OpenRouter → Pollinations
 async function callAI(systemPrompt, messages, maxTokens = 1500) {
-  const providers = [
-    { name: 'groq',         label: 'Groq · Llama 3.3',       fn: () => _callGroq(systemPrompt, messages, maxTokens) },
-    { name: 'openrouter',   label: 'OpenRouter · Mistral 7B', fn: () => _callOpenRouter(systemPrompt, messages, maxTokens) },
-    { name: 'pollinations', label: 'Pollinations · GPT-4o',   fn: () => _callPollinations(systemPrompt, messages, maxTokens) },
-  ];
+  const configured = await _aiLoadConfigured();
+
+  const providers = AI_PROVIDER_META
+    .filter(m => m.name === 'pollinations' || !configured || configured[m.name] !== false)
+    .map(m => ({
+      name: m.name,
+      label: m.label,
+      fn: m.name === 'pollinations'
+        ? () => _callPollinations(systemPrompt, messages, maxTokens)
+        : () => _callAIProxy(m, systemPrompt, messages, maxTokens),
+    }));
 
   const errors = [];
   let attemptCount = 0;
@@ -17247,7 +17248,7 @@ function _showAIProviderSwitch(newProviderLabel, attempt) {
   if (pillsEl) {
     function _pill(name, label, picon) {
       const s = _aiProviderStatus[name];
-      const ready = !s || s.ok || (Date.now() - s.failedAt > _AI_COOLDOWN_MS);
+      const ready = _aiProviderReady(name);
       // Highlight yang sedang aktif dicoba
       const isActive = label === newProviderLabel.split(' · ')[0] || newProviderLabel.includes(label);
       const color  = isActive  ? 'rgba(245,158,11,.2)' : ready ? 'rgba(16,185,129,.1)'  : 'rgba(239,68,68,.08)';
@@ -17259,10 +17260,7 @@ function _showAIProviderSwitch(newProviderLabel, attempt) {
         <span style="width:5px;height:5px;border-radius:50%;background:${dot};flex-shrink:0;${anim}"></span>${picon} ${label}
       </span>`;
     }
-    pillsEl.innerHTML =
-      _pill('groq','Groq','⚡') +
-      _pill('openrouter','OpenRouter','🔀') +
-      _pill('pollinations','Pollinations','🌐');
+    pillsEl.innerHTML = _aiActiveMeta().map(m => _pill(m.name, m.short, m.icon)).join('');
   }
 
   // Toast kecil
@@ -17417,7 +17415,7 @@ async function sendAIMessage(overrideText) {
     console.error('[z-AI]', e);
     removeAITyping();
     appendAIMessage('model',
-      '⚠️ **Semua AI tidak tersedia saat ini**\n\nGroq, OpenRouter, dan Pollinations sedang tidak bisa dihubungi. Kemungkinan sedang *rate-limit* atau ada masalah koneksi.\n\n⏱ Coba lagi dalam ~5 menit ya.',
+      '⚠️ **Semua AI tidak tersedia saat ini**\n\nGemini dan semua AI cadangan sedang tidak bisa dihubungi. Kemungkinan sedang *rate-limit* atau ada masalah koneksi.\n\n⏱ Coba lagi dalam ~5 menit ya.',
       Date.now()
     );
     if (status) status.innerHTML = '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;margin-right:.3rem"></span>Semua AI tidak tersedia · Coba lagi nanti';
@@ -17564,7 +17562,7 @@ async function runBTCPrediction() {
     predData = { price, priceIDR, change24h, change7d, high24, low24, vol24, mcap, fngVal, fngCat, ath, athPct };
     document.getElementById('pred-last-updated').textContent = 'Diperbarui: ' + new Date().toLocaleTimeString('id-ID');
 
-    // AI Analysis with Groq
+    // AI Analysis (callAI: Gemini utama)
     await runGroqPrediction(predData);
 
   } catch(e) {
@@ -17723,7 +17721,7 @@ async function loadCryptoNews(forceRefresh = false) {
 
     const beritaList = rawPosts.map((p,i) => ({...p, id:i}));
 
-    // ── Step 4: AI terjemahkan (chain: Groq → OpenRouter → Pollinations) ──
+    // ── Step 4: AI terjemahkan (chain callAI: Gemini utama + fallback) ──
     const prompt = 'Terjemahkan judul berita kripto berikut ke Bahasa Indonesia dan tentukan sentimennya.\n\nBalas HANYA JSON array tanpa teks lain:\n[\n  {\n    "id": 0,\n    "judul_id": "terjemahan (max 100 karakter)",\n    "ringkasan": "konteks singkat (max 120 karakter)",\n    "sentimen": "POSITIF atau NEGATIF atau NETRAL"\n  }\n]\n\nBerita:\n' + beritaList.map(b=>'['+b.id+'] '+b.judul_en).join('\n');
 
     const aiResult = await callAIRaw(prompt, 2500);
@@ -17994,7 +17992,7 @@ function renderNewsList(articles) {
       ${coinsHTML}
       <div class="news-meta">
         <span class="news-source-tag"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 0-2 2 2 2 0 0 0 2 2z"/><rect x="10" y="4" width="8" height="5"/><path d="M10 13h8M10 16h8"/></svg> ${a.source}</span>
-        <span style="color:var(--muted);font-size:.6rem;font-style:italic">· via Groq AI</span>
+        <span style="color:var(--muted);font-size:.6rem;font-style:italic">· via AI</span>
         <span style="margin-left:auto;color:var(--accent);font-size:.65rem;font-weight:600">Baca →</span>
       </div>
     </div>`;
@@ -18843,7 +18841,7 @@ var T = {
 
   /* ── AI CHAT ── */
   'ai.title':         { id: 'z-AI Assistant',           en: 'z-AI Assistant' },
-  'ai.sub':           { id: 'Groq · OpenRouter · Pollinations — Siap membantu', en: 'Groq · OpenRouter · Pollinations — Ready to help' },
+  'ai.sub':           { id: 'Gemini · Multi-AI fallback — Siap membantu', en: 'Gemini · Multi-AI fallback — Ready to help' },
   'ai.analisis_btc':  { id: 'Analisis BTC',             en: 'BTC Analysis' },
   'ai.tips_dca':      { id: 'Tips DCA',                 en: 'DCA Tips' },
   'ai.bear_market':   { id: 'Bear Market',              en: 'Bear Market' },
@@ -18919,7 +18917,7 @@ var T = {
   'news.negatif':     { id: 'Negatif',                  en: 'Negative' },
   'news.netral':      { id: 'Netral',                   en: 'Neutral' },
   'news.semua':       { id: 'Semua',                    en: 'All' },
-  'news.sumber':      { id: 'Sumber: RSS Feed · Diterjemahkan oleh Groq AI · Bukan saran investasi', en: 'Source: RSS Feed · Translated by Groq AI · Not investment advice' },
+  'news.sumber':      { id: 'Sumber: RSS Feed · Diterjemahkan oleh AI · Bukan saran investasi', en: 'Source: RSS Feed · Translated by AI · Not investment advice' },
   'news.terjemahan':  { id: 'Terkini · Terjemahan Indonesia · Sentimen', en: 'Latest · English · Sentiment' },
 
   /* ── CHAT ── */
@@ -20657,17 +20655,8 @@ Tulis TEPAT 3-4 kalimat Bahasa Indonesia:
 - Kalimat 4: Proyeksi sentimen pasar jangka pendek (1-3 hari)
 Mulai langsung dengan angka. Jangan salam, jangan label, jangan bullet point.`;
 
-    const resp = await fetch('/api/ai?action=groq', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
-        max_tokens: 400,
-        messages: [{ role: 'user', content: prompt }]
-      })
-    });
-    const result = await resp.json();
-    const raw = result.choices?.[0]?.message?.content?.trim() || '';
+    const aiRes = await callAIRaw(prompt, 400);
+    const raw = (aiRes.text || '').trim();
     if (!raw) throw new Error('empty');
 
     let analysis = raw;
