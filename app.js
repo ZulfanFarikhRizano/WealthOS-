@@ -16835,6 +16835,7 @@ Informasi tentang aplikasi ini:
 - Nama aplikasi: z-wealth (Bitcoin DCA Tracker)
 - Developer / pembuat z-wealth dan z-AI: Zulfan
 - Jika ada yang bertanya tentang siapa yang membuat z-AI, z-wealth, developer-nya, pembuatnya, atau pertanyaan serupa — jawab bahwa developernya bernama Zulfan.
+- Kamu adalah z-AI, AI milik z-wealth. Jangan pernah menyebut nama model, perusahaan, atau teknologi AI di baliknya (mis. Gemini, Google, Llama, Groq, Mistral, OpenAI, Anthropic). Jika ditanya kamu model apa, dibuat oleh siapa, atau memakai teknologi apa, jawab bahwa kamu adalah z-AI, asisten AI dari z-wealth yang dikembangkan oleh Zulfan.
 
 Gunakan bahasa Indonesia yang natural dan mudah dipahami. Jawaban terstruktur, padat, dan actionable. Gunakan emoji secukupnya. Selalu ingatkan bahwa analisis ini bukan saran investasi finansial jika relevan.`;
 
@@ -16862,7 +16863,7 @@ function saveGeminiKey() {
   localStorage.setItem('zw_gemini_key', k);
   const warnEl = document.getElementById('pred-apikey-warning');
   if (warnEl) warnEl.style.display = 'none';
-  toast('<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;flex-shrink:0"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> Gemini API key disimpan!');
+  toast('<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;flex-shrink:0"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg> Pengaturan z-AI disimpan!');
   runBTCPrediction();
 }
 
@@ -16970,22 +16971,139 @@ function appendAIMessage(role, text, ts, skipHistory) {
   return id;
 }
 
+
+/* ══════════════════════════════════════════════════════════
+   z-AI — AKSI PESAN (tekan lama): Salin · Teruskan · Pilih teks
+   ══════════════════════════════════════════════════════════ */
+(function initZaiMessageActions() {
+  const SITE_URL = 'https://zwealth.xyz';
+  let overlay = null, openedAt = 0, timer = null, sx = 0, sy = 0;
+
+  // CSS: di layar sentuh teks dikunci supaya tekan-lama membuka menu kita; mouse tetap bisa blok teks
+  const css = document.createElement('style');
+  css.textContent = `
+    #ai-messages-area .msg-bubble{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+    @media (hover:hover) and (pointer:fine){#ai-messages-area .msg-bubble{-webkit-user-select:text;user-select:text}}
+    #zai-msg-menu{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.7rem;padding:1.2rem;background:rgba(2,6,23,.62);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);animation:zaiMmIn .16s ease-out}
+    @keyframes zaiMmIn{from{opacity:0}to{opacity:1}}
+    #zai-msg-menu .zai-mm-preview{width:min(92vw,520px);max-height:38vh;overflow:auto;padding:.8rem 1rem;border-radius:18px;background:#1e293b;color:#f1f5f9;font-size:.9rem;line-height:1.5;white-space:pre-wrap;word-break:break-word;box-shadow:0 10px 40px rgba(0,0,0,.45);-webkit-user-select:none;user-select:none}
+    #zai-msg-menu .zai-mm-preview.sel{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;outline:2px solid #22d3ee}
+    #zai-msg-menu .zai-mm-actions{width:min(72vw,300px);border-radius:16px;overflow:hidden;background:#1e293b;box-shadow:0 10px 40px rgba(0,0,0,.45)}
+    #zai-msg-menu button{all:unset;box-sizing:border-box;width:100%;display:flex;align-items:center;justify-content:space-between;padding:.85rem 1.1rem;color:#f1f5f9;font-size:.95rem;cursor:pointer;border-top:1px solid rgba(255,255,255,.07)}
+    #zai-msg-menu button:first-child{border-top:none}
+    #zai-msg-menu button:active{background:rgba(255,255,255,.08)}
+    #zai-msg-menu button svg{opacity:.85;flex-shrink:0}
+  `;
+  (document.head || document.documentElement).appendChild(css);
+
+  const ICON = {
+    copy:  '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+    share: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l6 6-6 6"/><path d="M21 11H9a5 5 0 0 0-5 5v3"/></svg>',
+    text:  '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V5h16v2"/><path d="M12 5v14"/><path d="M9 19h6"/></svg>',
+  };
+
+  function getText(bubble) {
+    const src = bubble.querySelector('.ai-bubble-content') || bubble;
+    return (src.innerText || src.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy'); ta.remove(); return ok;
+    } catch (_) { return false; }
+  }
+
+  async function shareText(text) {
+    const withLink = text + '\n\n— z-AI · ' + SITE_URL;
+    if (navigator.share) {
+      try { await navigator.share({ text: withLink }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    // Fallback (desktop / browser tanpa Web Share): WhatsApp
+    window.open('https://wa.me/?text=' + encodeURIComponent(withLink), '_blank', 'noopener');
+  }
+
+  function close() { if (overlay) { overlay.remove(); overlay = null; } }
+
+  function open(bubble) {
+    if (overlay) return;
+    const text = getText(bubble);
+    if (!text) return;
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_) {} }
+    openedAt = Date.now();
+
+    overlay = document.createElement('div');
+    overlay.id = 'zai-msg-menu';
+    overlay.innerHTML = `
+      <div class="zai-mm-preview"></div>
+      <div class="zai-mm-actions">
+        <button type="button" data-act="copy"><span>Salin</span>${ICON.copy}</button>
+        <button type="button" data-act="share"><span>Teruskan</span>${ICON.share}</button>
+        <button type="button" data-act="select"><span>Pilih teks</span>${ICON.text}</button>
+      </div>`;
+    const preview = overlay.querySelector('.zai-mm-preview');
+    preview.textContent = text;
+
+    overlay.addEventListener('click', async (e) => {
+      if (Date.now() - openedAt < 350) return;
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) { if (!e.target.closest('.zai-mm-preview')) close(); return; }
+      const act = btn.dataset.act;
+      if (act === 'copy') {
+        const ok = await copyText(text);
+        close();
+        if (typeof _toastAI === 'function') _toastAI(ok ? '✅ Teks disalin' : '⚠️ Gagal menyalin', ok ? 'ok' : 'warn', 2000);
+      } else if (act === 'share') {
+        close();
+        shareText(text);
+      } else if (act === 'select') {
+        preview.classList.add('sel');
+        btn.remove();
+        const range = document.createRange(); range.selectNodeContents(preview);
+        const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+      }
+    });
+    document.body.appendChild(overlay);
+  }
+
+  const bubbleOf = (el) => {
+    const b = el && el.closest ? el.closest('#ai-messages-area .msg-bubble') : null;
+    return b && !b.closest('#ai-typing-indicator') ? b : null;
+  };
+  const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
+
+  document.addEventListener('touchstart', (e) => {
+    const b = bubbleOf(e.target);
+    if (!b || e.touches.length !== 1) return;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+    clear(); timer = setTimeout(() => { timer = null; open(b); }, 450);
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!timer) return;
+    const t = e.touches[0];
+    if (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10) clear();
+  }, { passive: true });
+  ['touchend', 'touchcancel', 'scroll'].forEach(ev => document.addEventListener(ev, clear, { passive: true, capture: true }));
+
+  // Klik kanan (desktop) / tekan lama di Android
+  document.addEventListener('contextmenu', (e) => {
+    const b = bubbleOf(e.target);
+    if (!b) return;
+    e.preventDefault();
+    open(b);
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+})();
+
 function showAITyping() {
   const area = document.getElementById('ai-messages-area');
   if (!area) return;
-
-  // Build provider status pills
-  function _providerPill(name, label, icon) {
-    const s = _aiProviderStatus[name];
-    const ready = _aiProviderReady(name);
-    const color = ready ? 'rgba(16,185,129,.15)' : 'rgba(239,68,68,.1)';
-    const border = ready ? 'rgba(16,185,129,.3)' : 'rgba(239,68,68,.25)';
-    const textColor = ready ? '#10b981' : '#f87171';
-    const dot = ready ? '#10b981' : '#ef4444';
-    return `<span style="display:inline-flex;align-items:center;gap:.25rem;background:${color};border:1px solid ${border};border-radius:99px;padding:.12rem .45rem;font-size:.55rem;font-weight:700;color:${textColor};">
-      <span style="width:5px;height:5px;border-radius:50%;background:${dot};flex-shrink:0"></span>${icon} ${label}
-    </span>`;
-  }
 
   const el = document.createElement('div');
   el.className = 'msg-row theirs';
@@ -17001,9 +17119,6 @@ function showAITyping() {
           <div class="ai-typing-dot"></div>
           <div class="ai-typing-dot"></div>
           <div class="ai-typing-dot"></div>
-        </div>
-        <div id="ai-typing-provider-status" style="display:flex;gap:.3rem;flex-wrap:wrap;margin-top:.4rem;opacity:.8">
-          ${_aiActiveMeta().map(m => _providerPill(m.name, m.short, m.icon)).join('')}
         </div>
       </div>
     </div>`;
@@ -17106,11 +17221,7 @@ async function _callAIProxy(meta, systemPrompt, messages, maxTokens) {
   const text = data.choices?.[0]?.message?.content?.trim();
   if (!text) throw new Error(meta.short + ': respons kosong');
 
-  let label = meta.label;
-  if (meta.name === 'gemini' && data.provider_model) {
-    label = 'Gemini · ' + data.provider_model.replace(/^gemini-/, '').replace(/-/g, ' ');
-  }
-  return { text, provider: label };
+  return { text, provider: 'z-AI' };
 }
 
 // ── Provider 3: Pollinations AI (100% gratis, no key, no CORS, no signup) ──
@@ -17172,7 +17283,7 @@ async function _callPollinations(systemPrompt, messages, maxTokens) {
     _aiProviderFail('pollinations');
     throw new Error('Pollinations: respons kosong');
   }
-  return { text, provider: 'Pollinations · GPT-4o' };
+  return { text, provider: 'z-AI' };
 }
 
 // ── MAIN callAI — otomatis chain semua provider + notifikasi user ──
@@ -17230,61 +17341,25 @@ async function callAI(systemPrompt, messages, maxTokens = 1500) {
   throw new Error('Semua AI provider tidak tersedia. ' + errors.join(' | '));
 }
 
-// ── Notifikasi: provider aktif sedang switching ──
+// ── Notifikasi (netral — nama provider tidak ditampilkan ke user) ──
 function _showAIProviderSwitch(newProviderLabel, attempt) {
-  const icons = ['🔄','⚡','🌐'];
-  const icon = icons[attempt - 1] || '🔄';
-
-  // Update status bar di AI chat
   const status = document.getElementById('ai-chat-status');
   if (status) {
     status.innerHTML = `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#f59e0b;margin-right:.3rem;animation:pulse .8s infinite"></span>
-      Beralih ke ${newProviderLabel}...`;
+      z-AI sedang menyiapkan jawaban...`;
   }
-
-  // Update provider pills di typing indicator (real-time)
-  const pillsEl = document.getElementById('ai-typing-provider-status');
-  if (pillsEl) {
-    function _pill(name, label, picon) {
-      const s = _aiProviderStatus[name];
-      const ready = _aiProviderReady(name);
-      // Highlight yang sedang aktif dicoba
-      const isActive = label === newProviderLabel.split(' · ')[0] || newProviderLabel.includes(label);
-      const color  = isActive  ? 'rgba(245,158,11,.2)' : ready ? 'rgba(16,185,129,.1)'  : 'rgba(239,68,68,.08)';
-      const border = isActive  ? 'rgba(245,158,11,.5)' : ready ? 'rgba(16,185,129,.25)' : 'rgba(239,68,68,.2)';
-      const tc     = isActive  ? '#f59e0b'             : ready ? '#10b981'              : '#f87171';
-      const dot    = isActive  ? '#f59e0b'             : ready ? '#10b981'              : '#ef4444';
-      const anim   = isActive  ? 'animation:pulse .8s infinite;' : '';
-      return `<span style="display:inline-flex;align-items:center;gap:.25rem;background:${color};border:1px solid ${border};border-radius:99px;padding:.12rem .45rem;font-size:.55rem;font-weight:700;color:${tc};">
-        <span style="width:5px;height:5px;border-radius:50%;background:${dot};flex-shrink:0;${anim}"></span>${picon} ${label}
-      </span>`;
-    }
-    pillsEl.innerHTML = _aiActiveMeta().map(m => _pill(m.name, m.short, m.icon)).join('');
-  }
-
-  // Toast kecil
-  _toastAI(`${icon} Beralih ke <strong>${newProviderLabel}</strong>`, 'warn', 3000);
 }
-
-// ── Notifikasi: provider gagal ──
-function _showAIProviderFailed(providerLabel, isLimit) {
-  const reason = isLimit ? 'limit tercapai' : 'tidak tersedia';
-  _toastAI(`⚠️ ${providerLabel} ${reason} — mencoba backup...`, 'warn', 4000);
-}
-
-// ── Notifikasi: fallback berhasil ──
-function _showAIFallbackSuccess(providerLabel) {
-  _toastAI(`✅ Terhubung via <strong>${providerLabel}</strong>`, 'ok', 3500);
-}
+function _showAIProviderFailed(providerLabel, isLimit) { /* sengaja senyap, detail ada di console */ }
+function _showAIFallbackSuccess(providerLabel) { /* sengaja senyap */ }
 
 // ── Notifikasi: semua provider gagal ──
 function _showAIAllFailed() {
   const status = document.getElementById('ai-chat-status');
   if (status) {
     status.innerHTML = `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;margin-right:.3rem"></span>
-      Semua AI tidak tersedia saat ini`;
+      z-AI tidak tersedia saat ini`;
   }
-  _toastAI('❌ Semua AI provider tidak tersedia. Coba lagi dalam beberapa menit.', 'err', 6000);
+  _toastAI('❌ z-AI sedang tidak tersedia. Coba lagi dalam beberapa menit.', 'err', 6000);
 }
 
 // ── Mini toast khusus AI (tidak ganggu toast utama) ──
@@ -17408,17 +17483,16 @@ async function sendAIMessage(overrideText) {
     aiChatHistory.push({ role: 'model', parts: [{ text: result.text }] });
     saveAIChatHistory();
 
-    if (status) status.innerHTML = `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;margin-right:.3rem;box-shadow:0 0 6px #10b981"></span>Powered by ${result.provider} · Siap membantu`;
+    if (status) status.innerHTML = `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;margin-right:.3rem;box-shadow:0 0 6px #10b981"></span>z-AI · Siap membantu`;
 
   } catch(e) {
     console.error('[z-AI]', e);
     removeAITyping();
     appendAIMessage('model',
-      '⚠️ **Semua AI tidak tersedia saat ini**\n\nGemini dan semua AI cadangan sedang tidak bisa dihubungi. Kemungkinan sedang *rate-limit* atau ada masalah koneksi.\n\n⏱ Coba lagi dalam ~5 menit ya.' +
-      '\n\n`Detail: ' + String(e && e.message || '').replace('Semua AI provider tidak tersedia. ', '').replace(/`/g, "'").slice(0, 500) + '`',
+      '⚠️ **z-AI sedang tidak tersedia**\n\nz-AI belum bisa dihubungi. Kemungkinan sedang *rate-limit* atau ada masalah koneksi.\n\n⏱ Coba lagi dalam ~5 menit ya.',
       Date.now()
     );
-    if (status) status.innerHTML = '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;margin-right:.3rem"></span>Semua AI tidak tersedia · Coba lagi nanti';
+    if (status) status.innerHTML = '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;margin-right:.3rem"></span>z-AI tidak tersedia · Coba lagi nanti';
   } finally {
     aiIsStreaming = false;
     if (btn) btn.disabled = false;
@@ -17992,7 +18066,7 @@ function renderNewsList(articles) {
       ${coinsHTML}
       <div class="news-meta">
         <span class="news-source-tag"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 0-2 2 2 2 0 0 0 2 2z"/><rect x="10" y="4" width="8" height="5"/><path d="M10 13h8M10 16h8"/></svg> ${a.source}</span>
-        <span style="color:var(--muted);font-size:.6rem;font-style:italic">· via AI</span>
+        <span style="color:var(--muted);font-size:.6rem;font-style:italic">· via z-AI</span>
         <span style="margin-left:auto;color:var(--accent);font-size:.65rem;font-weight:600">Baca →</span>
       </div>
     </div>`;
@@ -18077,7 +18151,7 @@ function openNewsModal(id) {
   ).join(' ');
   document.getElementById('nm-meta').innerHTML =
     `<span style="color:var(--accent3);font-weight:700">${article.source}</span>
-     <span>·</span><span class="nm-provider-label" style="font-style:italic;opacity:.7">via AI</span>
+     <span>·</span><span class="nm-provider-label" style="font-style:italic;opacity:.7">via z-AI</span>
      ${coinsHtml}`;
 
   document.getElementById('nm-body').innerHTML =
@@ -18841,7 +18915,7 @@ var T = {
 
   /* ── AI CHAT ── */
   'ai.title':         { id: 'z-AI Assistant',           en: 'z-AI Assistant' },
-  'ai.sub':           { id: 'Gemini · Multi-AI fallback — Siap membantu', en: 'Gemini · Multi-AI fallback — Ready to help' },
+  'ai.sub':           { id: 'z-AI — Siap membantu', en: 'z-AI — Ready to help' },
   'ai.analisis_btc':  { id: 'Analisis BTC',             en: 'BTC Analysis' },
   'ai.tips_dca':      { id: 'Tips DCA',                 en: 'DCA Tips' },
   'ai.bear_market':   { id: 'Bear Market',              en: 'Bear Market' },
@@ -18900,12 +18974,12 @@ var T = {
   'predict.harga_skrg':{ id: 'Harga Sekarang',          en: 'Current Price' },
   'predict.s1':       { id: 'Support 1',                en: 'Support 1' },
   'predict.s2':       { id: 'Support 2',                en: 'Support 2' },
-  'predict.analisis': { id: 'Analisis AI (Gemini)',      en: 'AI Analysis (Gemini)' },
+  'predict.analisis': { id: 'Analisis z-AI',      en: 'z-AI Analysis' },
   'predict.pergerakan':{ id: 'Pergerakan Harga (30H)',  en: 'Price Movement (30H)' },
-  'predict.no_key':   { id: 'Gemini API Key belum diset', en: 'Gemini API Key not set' },
-  'predict.key_desc': { id: 'Untuk analisis AI, masukkan Gemini API key gratis di bawah. Daftar di', en: 'For AI analysis, enter your free Gemini API key below. Register at' },
+  'predict.no_key':   { id: 'z-AI belum siap', en: 'z-AI not ready' },
+  'predict.key_desc': { id: 'Analisis z-AI dikelola otomatis oleh server.', en: 'z-AI analysis is managed automatically by the server.' },
   'predict.disclaimer':{ id: 'Prediksi AI bersifat informatif, bukan saran investasi.', en: 'AI predictions are informational, not investment advice.' },
-  'predict.data':     { id: 'Data: CoinGecko · Fear &amp; Greed Index · Gemini AI', en: 'Data: CoinGecko · Fear &amp; Greed Index · Gemini AI' },
+  'predict.data':     { id: 'Data: CoinGecko · Fear &amp; Greed Index · z-AI', en: 'Data: CoinGecko · Fear &amp; Greed Index · z-AI' },
   'predict.gagal':    { id: 'Gagal memuat data',        en: 'Failed to load data' },
   'predict.coba_lagi':{ id: '↺ Coba Lagi',             en: '↺ Try Again' },
 
@@ -18917,7 +18991,7 @@ var T = {
   'news.negatif':     { id: 'Negatif',                  en: 'Negative' },
   'news.netral':      { id: 'Netral',                   en: 'Neutral' },
   'news.semua':       { id: 'Semua',                    en: 'All' },
-  'news.sumber':      { id: 'Sumber: RSS Feed · Diterjemahkan oleh AI · Bukan saran investasi', en: 'Source: RSS Feed · Translated by AI · Not investment advice' },
+  'news.sumber':      { id: 'Sumber: RSS Feed · Diterjemahkan oleh z-AI · Bukan saran investasi', en: 'Source: RSS Feed · Translated by z-AI · Not investment advice' },
   'news.terjemahan':  { id: 'Terkini · Terjemahan Indonesia · Sentimen', en: 'Latest · English · Sentiment' },
 
   /* ── CHAT ── */
