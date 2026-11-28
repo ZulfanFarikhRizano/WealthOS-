@@ -16880,6 +16880,21 @@ function initAIChat() {
   const area = document.getElementById('ai-messages-area');
   if (!area) return;
 
+  // Chip saran: tanpa emoji
+  const _chips = document.getElementById('ai-suggestions');
+  if (_chips) {
+    const tw = document.createTreeWalker(_chips, NodeFilter.SHOW_TEXT);
+    let n; while ((n = tw.nextNode())) { n.nodeValue = zaiStripEmoji(n.nodeValue).replace(/^\s+/, ''); }
+    _chips.querySelectorAll('[data-prompt],[data-q],[data-text],[data-msg]').forEach(el => {
+      ['data-prompt','data-q','data-text','data-msg'].forEach(k => { if (el.hasAttribute(k)) el.setAttribute(k, zaiStripEmoji(el.getAttribute(k))); });
+    });
+  }
+  // Teks status header lama (tulisan di HTML) → netral
+  const _st = document.getElementById('ai-chat-status');
+  if (_st && /Groq|Gemini|OpenRouter|Pollinations|Cerebras|Mistral/i.test(_st.textContent)) {
+    _st.innerHTML = '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;margin-right:.3rem;box-shadow:0 0 6px #10b981"></span>z-AI · Siap membantu';
+  }
+
   if (aiChatHistory.length === 0 && area.children.length === 0) {
     // Welcome message
     appendAIMessage('model', `Halo! Saya **z-AI**, asisten investasi Bitcoin kamu 🤖\n\nSaya bisa membantu kamu dengan:\n- 📈 Analisis & prediksi Bitcoin\n- 💡 Strategi DCA terbaik\n- 📊 Membaca indikator pasar\n- 🎯 Rencana investasi jangka panjang\n\nApa yang ingin kamu tanyakan hari ini?`, Date.now(), true);
@@ -16941,7 +16956,7 @@ function appendAIMessage(role, text, ts, skipHistory) {
   const id = 'ai-msg-' + Date.now() + Math.random().toString(36).slice(2,5);
 
   const row = document.createElement('div');
-  row.className = 'msg-row ' + (isUser ? 'mine' : 'theirs');
+  row.className = 'msg-row ' + (isUser ? 'mine' : 'theirs') + (skipHistory ? '' : ' zai-msg-in');
   row.id = id;
 
   if (!isUser) {
@@ -16966,33 +16981,124 @@ function appendAIMessage(role, text, ts, skipHistory) {
       </div>`;
   }
 
+  { // simpan sumber markdown supaya Salin/Teruskan bisa dirapikan untuk WhatsApp
+    const _b = row.querySelector('.msg-bubble');
+    if (_b && !/^\s*<[a-zA-Z]/.test(text)) _b._zaiRaw = String(text);
+  }
   area.appendChild(row);
-  area.scrollTop = area.scrollHeight;
+  if (skipHistory) area.scrollTop = area.scrollHeight;
+  else area.scrollTo({ top: area.scrollHeight, behavior: 'smooth' });
   return id;
 }
 
+
+/* ══════════════════════════════════════════════════════════
+   z-AI — helper: hapus emoji dari teks
+   ══════════════════════════════════════════════════════════ */
+function zaiStripEmoji(str) {
+  if (!str) return str;
+  return String(str)
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2300}-\u{23FF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{200D}\u{20E3}\u{FE0F}]+[ \t]?/gu, '')
+    .replace(/[ \t]+$/gm, '');
+}
+
+/* ══════════════════════════════════════════════════════════
+   z-AI — helper: markdown → format WhatsApp
+   (**tebal** → *tebal*, *miring* → _miring_, ## Judul → *Judul*, - item → • item)
+   ══════════════════════════════════════════════════════════ */
+function zaiToWhatsApp(md) {
+  const B1 = '\u0001', B2 = '\u0002';
+  const lines = String(md || '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let inCode = false;
+
+  for (let line of lines) {
+    if (/^\s*```/.test(line)) { inCode = !inCode; out.push('```'); continue; }
+    if (inCode) { out.push(line); continue; }
+
+    // garis pemisah & baris pemisah tabel → buang
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) continue;
+    if (line.includes('|') && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line)) continue;
+    // baris tabel → sel digabung " · "
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      line = line.trim().slice(1, -1).split('|').map(c => c.trim()).filter(Boolean).join(' · ');
+    }
+
+    const h = line.match(/^\s{0,3}#{1,6}\s+(.*)$/);
+    if (h) {
+      line = B1 + h[1].replace(/\*\*|__/g, '').trim() + B2;
+    } else {
+      line = line.replace(/^(\s*)[-*+•]\s+/, (_, sp) => (sp.length >= 2 ? '    ◦ ' : '• '));
+      line = line
+        .replace(/\*\*\*\s*(.+?)\s*\*\*\*/g, B1 + '_$1_' + B2)
+        .replace(/\*\*\s*(.+?)\s*\*\*/g, B1 + '$1' + B2)
+        .replace(/__\s*(.+?)\s*__/g, B1 + '$1' + B2)
+        .replace(/(^|[^\w*])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?![\w*])/g, '$1_$2_')
+        .replace(/~~(.+?)~~/g, '~$1~');
+    }
+    line = line.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1 ($2)');
+    out.push(line.replace(/[ \t]+$/g, ''));
+  }
+
+  return out.join('\n')
+    .replace(/\u0001/g, '*').replace(/\u0002/g, '*')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 /* ══════════════════════════════════════════════════════════
    z-AI — AKSI PESAN (tekan lama): Salin · Teruskan · Pilih teks
    ══════════════════════════════════════════════════════════ */
 (function initZaiMessageActions() {
   const SITE_URL = 'https://zwealth.xyz';
-  let overlay = null, openedAt = 0, timer = null, sx = 0, sy = 0;
+  const EASE = 'cubic-bezier(.22,1,.36,1)';
+  let overlay = null, openedAt = 0, timer = null, pressTimer = null, pressed = null, hidden = null, sx = 0, sy = 0;
 
-  // CSS: di layar sentuh teks dikunci supaya tekan-lama membuka menu kita; mouse tetap bisa blok teks
   const css = document.createElement('style');
   css.textContent = `
-    #ai-messages-area .msg-bubble{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+    /* tekan lama: teks dikunci di layar sentuh; mouse tetap bisa blok teks */
+    #ai-messages-area .msg-bubble{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;transition:transform .28s ${EASE},opacity .22s ease;will-change:transform}
     @media (hover:hover) and (pointer:fine){#ai-messages-area .msg-bubble{-webkit-user-select:text;user-select:text}}
-    #zai-msg-menu{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.7rem;padding:1.2rem;background:rgba(2,6,23,.62);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);animation:zaiMmIn .16s ease-out}
-    @keyframes zaiMmIn{from{opacity:0}to{opacity:1}}
-    #zai-msg-menu .zai-mm-preview{width:min(92vw,520px);max-height:38vh;overflow:auto;padding:.8rem 1rem;border-radius:18px;background:#1e293b;color:#f1f5f9;font-size:.9rem;line-height:1.5;white-space:pre-wrap;word-break:break-word;box-shadow:0 10px 40px rgba(0,0,0,.45);-webkit-user-select:none;user-select:none}
-    #zai-msg-menu .zai-mm-preview.sel{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;outline:2px solid #22d3ee}
-    #zai-msg-menu .zai-mm-actions{width:min(72vw,300px);border-radius:16px;overflow:hidden;background:#1e293b;box-shadow:0 10px 40px rgba(0,0,0,.45)}
-    #zai-msg-menu button{all:unset;box-sizing:border-box;width:100%;display:flex;align-items:center;justify-content:space-between;padding:.85rem 1.1rem;color:#f1f5f9;font-size:.95rem;cursor:pointer;border-top:1px solid rgba(255,255,255,.07)}
+    #ai-messages-area .msg-bubble.zai-pressing{transform:scale(.965)}
+
+    /* pesan baru masuk dengan halus */
+    @keyframes zaiMsgIn{from{opacity:0;transform:translateY(12px) scale(.985)}to{opacity:1;transform:none}}
+    .msg-row.zai-msg-in{animation:zaiMsgIn .42s ${EASE} both}
+
+    /* menu */
+    #zai-msg-menu{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.75rem;padding:1.2rem;
+      background:rgba(2,6,23,0);-webkit-backdrop-filter:blur(0);backdrop-filter:blur(0);opacity:0;
+      transition:background .32s ease,-webkit-backdrop-filter .32s ease,backdrop-filter .32s ease,opacity .22s ease}
+    #zai-msg-menu.show{background:rgba(2,6,23,.6);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);opacity:1}
+    #zai-msg-menu.closing{transition-duration:.2s}
+    #zai-msg-menu .zai-mm-preview{width:min(92vw,520px);max-height:38vh;overflow:auto;padding:.85rem 1.05rem;border-radius:20px;background:#1e293b;color:#f1f5f9;font-size:.9rem;line-height:1.55;white-space:pre-wrap;word-break:break-word;
+      box-shadow:0 12px 44px rgba(0,0,0,.45);-webkit-user-select:none;user-select:none;
+      transform:translate(var(--dx,0px),var(--dy,0px)) scale(var(--s,1));opacity:0;transform-origin:center;
+      transition:transform .46s ${EASE},opacity .2s ease,outline-color .2s ease;will-change:transform,opacity;outline:2px solid transparent}
+    #zai-msg-menu.show .zai-mm-preview{transform:none;opacity:1}
+    #zai-msg-menu.closing .zai-mm-preview{transition-duration:.22s}
+    #zai-msg-menu .zai-mm-preview.sel{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default;outline-color:#22d3ee}
+    #zai-msg-menu .zai-mm-actions{width:min(72vw,300px);border-radius:18px;overflow:hidden;background:#1e293b;box-shadow:0 12px 44px rgba(0,0,0,.45);
+      opacity:0;transform:translateY(16px) scale(.94);transform-origin:top center;transition:transform .46s ${EASE} .05s,opacity .26s ease .05s}
+    #zai-msg-menu.show .zai-mm-actions{opacity:1;transform:none}
+    #zai-msg-menu.closing .zai-mm-actions{transition-duration:.18s;transition-delay:0s}
+    #zai-msg-menu button{all:unset;box-sizing:border-box;width:100%;display:flex;align-items:center;justify-content:space-between;padding:.9rem 1.1rem;color:#f1f5f9;font-size:.95rem;cursor:pointer;border-top:1px solid rgba(255,255,255,.07);
+      opacity:0;transform:translateY(6px);transition:opacity .3s ease,transform .4s ${EASE},background .15s ease}
+    #zai-msg-menu.show button{opacity:1;transform:none}
+    #zai-msg-menu.show button:nth-child(1){transition-delay:.10s,.10s,0s}
+    #zai-msg-menu.show button:nth-child(2){transition-delay:.15s,.15s,0s}
+    #zai-msg-menu.show button:nth-child(3){transition-delay:.20s,.20s,0s}
     #zai-msg-menu button:first-child{border-top:none}
-    #zai-msg-menu button:active{background:rgba(255,255,255,.08)}
+    #zai-msg-menu button:active{background:rgba(255,255,255,.09)}
     #zai-msg-menu button svg{opacity:.85;flex-shrink:0}
+
+    /* toast */
+    #ai-provider-toast{transition:opacity .32s ease,transform .42s ${EASE} !important}
+
+    @media (prefers-reduced-motion:reduce){
+      .msg-row.zai-msg-in{animation:none}
+      #zai-msg-menu,#zai-msg-menu *,#ai-messages-area .msg-bubble,#ai-provider-toast{transition-duration:.01s !important;transition-delay:0s !important}
+    }
   `;
   (document.head || document.documentElement).appendChild(css);
 
@@ -17020,22 +17126,38 @@ function appendAIMessage(role, text, ts, skipHistory) {
   }
 
   async function shareText(text) {
-    const withLink = text + '\n\n— z-AI · ' + SITE_URL;
+    const withLink = text + '\n\n— z-AI, asisten AI z-wealth\n' + SITE_URL;
     if (navigator.share) {
       try { await navigator.share({ text: withLink }); return; }
       catch (e) { if (e && e.name === 'AbortError') return; }
     }
-    // Fallback (desktop / browser tanpa Web Share): WhatsApp
     window.open('https://wa.me/?text=' + encodeURIComponent(withLink), '_blank', 'noopener');
   }
 
-  function close() { if (overlay) { overlay.remove(); overlay = null; } }
+  function unpress() {
+    if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; }
+    if (pressed) { pressed.classList.remove('zai-pressing'); pressed = null; }
+  }
+
+  function close(instant) {
+    if (!overlay) return;
+    const ov = overlay; overlay = null;
+    if (hidden) { hidden.style.opacity = ''; hidden = null; }
+    if (instant) { ov.remove(); return; }
+    ov.classList.add('closing');
+    ov.classList.remove('show');
+    setTimeout(() => ov.remove(), 230);
+  }
 
   function open(bubble) {
     if (overlay) return;
-    const text = getText(bubble);
+    const text = getText(bubble);       // tampilan di menu & "Pilih teks"
     if (!text) return;
-    if (navigator.vibrate) { try { navigator.vibrate(15); } catch (_) {} }
+    // teks untuk Salin/Teruskan: pesan AI → format WhatsApp; pesan sendiri → apa adanya
+    const isAI = !!bubble.closest('.msg-row.theirs');
+    const outText = (isAI && bubble._zaiRaw) ? zaiToWhatsApp(bubble._zaiRaw) : (bubble._zaiRaw || text);
+    unpress();
+    if (navigator.vibrate) { try { navigator.vibrate(12); } catch (_) {} }
     openedAt = Date.now();
 
     overlay = document.createElement('div');
@@ -17056,33 +17178,48 @@ function appendAIMessage(role, text, ts, skipHistory) {
       if (!btn) { if (!e.target.closest('.zai-mm-preview')) close(); return; }
       const act = btn.dataset.act;
       if (act === 'copy') {
-        const ok = await copyText(text);
+        const ok = await copyText(outText);
         close();
-        if (typeof _toastAI === 'function') _toastAI(ok ? '✅ Teks disalin' : '⚠️ Gagal menyalin', ok ? 'ok' : 'warn', 2000);
+        if (typeof _toastAI === 'function') _toastAI(ok ? 'Teks disalin' : 'Gagal menyalin', ok ? 'ok' : 'warn', 2200);
       } else if (act === 'share') {
         close();
-        shareText(text);
+        shareText(outText);
       } else if (act === 'select') {
         preview.classList.add('sel');
-        btn.remove();
+        btn.style.display = 'none';
         const range = document.createRange(); range.selectNodeContents(preview);
         const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
       }
     });
     document.body.appendChild(overlay);
+
+    // FLIP: preview "terangkat" dari posisi bubble aslinya menuju tengah layar
+    const br = bubble.getBoundingClientRect();
+    const pr = preview.getBoundingClientRect();
+    const dx = (br.left + br.width / 2) - (pr.left + pr.width / 2);
+    const dy = (br.top + br.height / 2) - (pr.top + pr.height / 2);
+    const sc = Math.max(.72, Math.min(1, br.width / Math.max(pr.width, 1)));
+    preview.style.setProperty('--dx', dx + 'px');
+    preview.style.setProperty('--dy', dy + 'px');
+    preview.style.setProperty('--s', sc);
+    hidden = bubble; bubble.style.opacity = '0';
+    void overlay.offsetWidth; // reflow
+    requestAnimationFrame(() => { if (overlay) overlay.classList.add('show'); });
   }
 
   const bubbleOf = (el) => {
     const b = el && el.closest ? el.closest('#ai-messages-area .msg-bubble') : null;
     return b && !b.closest('#ai-typing-indicator') ? b : null;
   };
-  const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  const clear = () => { if (timer) { clearTimeout(timer); timer = null; } unpress(); };
 
   document.addEventListener('touchstart', (e) => {
     const b = bubbleOf(e.target);
     if (!b || e.touches.length !== 1) return;
     sx = e.touches[0].clientX; sy = e.touches[0].clientY;
-    clear(); timer = setTimeout(() => { timer = null; open(b); }, 450);
+    clear();
+    pressTimer = setTimeout(() => { pressTimer = null; pressed = b; b.classList.add('zai-pressing'); }, 140);
+    timer = setTimeout(() => { timer = null; open(b); }, 450);
   }, { passive: true });
   document.addEventListener('touchmove', (e) => {
     if (!timer) return;
@@ -17091,7 +17228,6 @@ function appendAIMessage(role, text, ts, skipHistory) {
   }, { passive: true });
   ['touchend', 'touchcancel', 'scroll'].forEach(ev => document.addEventListener(ev, clear, { passive: true, capture: true }));
 
-  // Klik kanan (desktop) / tekan lama di Android
   document.addEventListener('contextmenu', (e) => {
     const b = bubbleOf(e.target);
     if (!b) return;
@@ -17108,6 +17244,7 @@ function showAITyping() {
   const el = document.createElement('div');
   el.className = 'msg-row theirs';
   el.id = 'ai-typing-indicator';
+  el.className += ' zai-msg-in';
   el.innerHTML = `
     <div class="msg-avatar" style="background:linear-gradient(135deg,#0891b2,#22d3ee)">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2a2 2 0 0 1 2 2c0 .74-.4 1.39-1 1.73V7h1a7 7 0 0 1 7 7h1a1 1 0 0 1 0 2h-1v1a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1H2a1 1 0 0 1 0-2h1a7 7 0 0 1 7-7h1V5.73c-.6-.34-1-.99-1-1.73a2 2 0 0 1 2-2z"/></svg>
@@ -17123,7 +17260,7 @@ function showAITyping() {
       </div>
     </div>`;
   area.appendChild(el);
-  area.scrollTop = area.scrollHeight;
+  area.scrollTo({ top: area.scrollHeight, behavior: 'smooth' });
 }
 
 function removeAITyping() {
@@ -17359,7 +17496,7 @@ function _showAIAllFailed() {
     status.innerHTML = `<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;margin-right:.3rem"></span>
       z-AI tidak tersedia saat ini`;
   }
-  _toastAI('❌ z-AI sedang tidak tersedia. Coba lagi dalam beberapa menit.', 'err', 6000);
+  _toastAI('z-AI sedang tidak tersedia. Coba lagi dalam beberapa menit.', 'err', 6000);
 }
 
 // ── Mini toast khusus AI (tidak ganggu toast utama) ──
@@ -17370,7 +17507,7 @@ function _toastAI(msg, type = 'ok', duration = 3500) {
   if (!wrap) {
     wrap = document.createElement('div');
     wrap.id = 'ai-toast-wrap';
-    wrap.style.cssText = 'position:fixed;bottom:82px;left:1rem;right:1rem;z-index:9999;display:flex;justify-content:center;pointer-events:none';
+    wrap.style.cssText = 'position:fixed;bottom:calc(env(safe-area-inset-bottom,0px) + 150px);left:1rem;right:1rem;z-index:9999;display:flex;justify-content:center;pointer-events:none';
     document.body.appendChild(wrap);
   }
 
@@ -17380,8 +17517,8 @@ function _toastAI(msg, type = 'ok', duration = 3500) {
     el.id = 'ai-provider-toast';
     el.style.cssText = [
       'opacity:0',
-      'transform:translateY(10px)',
-      'transition:opacity .3s ease, transform .3s cubic-bezier(.34,1.4,.64,1)',
+      'transform:translateY(14px) scale(.97)',
+      'transition:opacity .32s ease, transform .42s cubic-bezier(.22,1,.36,1)',
       'background:var(--surface)',
       'border:1.5px solid var(--border)',
       'border-radius:14px',
@@ -17413,7 +17550,7 @@ function _toastAI(msg, type = 'ok', duration = 3500) {
   el.style.borderColor = c.border;
 
   // Strip HTML from msg for safe text display
-  const plain = msg.replace(/<[^>]+>/g, '').trim();
+  const plain = zaiStripEmoji(msg.replace(/<[^>]+>/g, '')).trim();
   const dot = document.createElement('span');
   dot.style.cssText = `width:7px;height:7px;border-radius:50%;background:${c.dot};flex-shrink:0;display:inline-block;margin-top:4px`;
   const txt = document.createElement('span');
@@ -17424,13 +17561,13 @@ function _toastAI(msg, type = 'ok', duration = 3500) {
 
   requestAnimationFrame(() => {
     el.style.opacity = '1';
-    el.style.transform = 'translateY(0)';
+    el.style.transform = 'none';
   });
 
   clearTimeout(_aiToastTimer);
   _aiToastTimer = setTimeout(() => {
     el.style.opacity = '0';
-    el.style.transform = 'translateY(10px)';
+    el.style.transform = 'translateY(14px) scale(.97)';
   }, duration);
 }
 
@@ -17489,7 +17626,7 @@ async function sendAIMessage(overrideText) {
     console.error('[z-AI]', e);
     removeAITyping();
     appendAIMessage('model',
-      '⚠️ **z-AI sedang tidak tersedia**\n\nz-AI belum bisa dihubungi. Kemungkinan sedang *rate-limit* atau ada masalah koneksi.\n\n⏱ Coba lagi dalam ~5 menit ya.',
+      '**z-AI sedang tidak tersedia**\n\nz-AI belum bisa dihubungi. Kemungkinan sedang *rate-limit* atau ada masalah koneksi.\n\nCoba lagi dalam ~5 menit ya.',
       Date.now()
     );
     if (status) status.innerHTML = '<span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;margin-right:.3rem"></span>z-AI tidak tersedia · Coba lagi nanti';
